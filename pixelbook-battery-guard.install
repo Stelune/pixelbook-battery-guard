@@ -1,0 +1,32 @@
+post_install() {
+    systemctl daemon-reload
+    systemctl enable --now battery-guard.timer
+    systemctl start battery-guard.service >/dev/null 2>&1 || true
+    echo "==> 已启用 battery-guard.timer，默认阈值 50%-70%，每 2 分钟检查一次。"
+}
+
+post_upgrade() {
+    rm -f /tmp/battery_guard_state
+    systemctl daemon-reload
+    systemctl try-restart battery-guard.timer
+    systemctl start battery-guard.service >/dev/null 2>&1 || true
+}
+
+pre_remove() {
+    systemctl disable --now battery-guard.timer 2>/dev/null || true
+}
+
+post_remove() {
+    rm -f /etc/systemd/system/battery-guard.timer.d/override.conf
+    rmdir /etc/systemd/system/battery-guard.timer.d 2>/dev/null || true
+    rm -rf /var/lib/battery-guard /run/battery-guard /tmp/battery_guard_state
+    systemctl daemon-reload
+
+    if [ -w /sys/class/power_supply/BAT0/charge_behaviour ]; then
+        printf 'auto\n' > /sys/class/power_supply/BAT0/charge_behaviour 2>/dev/null || true
+    else
+        ECTOOL=$(command -v ectool || echo "/usr/local/bin/ectool")
+        [ -x "$ECTOOL" ] && "$ECTOOL" chargecontrol normal >/dev/null 2>&1 || true
+    fi
+    echo "==> 已恢复硬件默认充电模式。"
+}

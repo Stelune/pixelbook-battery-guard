@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Pixelbook Battery Guard periodically
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+Unit=battery-guard.service
+
+[Install]
+WantedBy=timers.target

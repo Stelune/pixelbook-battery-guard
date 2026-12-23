@@ -1,0 +1,11 @@
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        subject.isInGroup("wheel")) {
+        var program = action.lookup("program");
+        if (program == "/usr/local/bin/battery-guard.sh" ||
+            program == "/usr/local/bin/battery-guard-apply.sh" ||
+            program == "/usr/local/bin/battery-guard-status.sh") {
+            return polkit.Result.YES;
+        }
+    }
+});

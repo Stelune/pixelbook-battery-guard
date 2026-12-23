@@ -1,0 +1,9 @@
+[Unit]
+Description=Pixelbook 2017 Battery Charge Control Guard
+After=multi-user.target
+
+[Service]
+Type=oneshot
+StateDirectory=battery-guard
+RuntimeDirectory=battery-guard
+ExecStart=/usr/local/bin/battery-guard.sh

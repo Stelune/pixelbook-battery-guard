@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Pixelbook 电池管家
+Comment=控制 Pixelbook 2017 充电阈值与检查间隔
+Exec=/usr/local/bin/battery-guard-gui.py
+Icon=battery
+Terminal=false
+Type=Application
+Categories=System;Settings;

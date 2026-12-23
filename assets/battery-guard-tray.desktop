@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Pixelbook 电池管家托盘
+Comment=在系统托盘实时显示 Pixelbook 电池状态与充电保护模式
+Exec=/usr/local/bin/battery-guard-tray.py
+Icon=battery
+Terminal=false
+Type=Application
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=KDE;GNOME;XFCE;LXQt;MATE;Cinnamon;niri;Hyprland;sway;
