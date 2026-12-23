@@ -18,6 +18,8 @@ except ValueError:
     from gi.repository import AppIndicator3 as AppIndicator
 from gi.repository import GLib, Gtk
 
+CONF_FILE = "/etc/battery-guard.conf"
+APPLY_BIN = "/usr/local/bin/battery-guard-apply.sh"
 STATUS_BIN = "/usr/local/bin/battery-guard-status.sh"
 GUARD_BIN = "/usr/local/bin/battery-guard.sh"
 GUI_BIN = "/usr/local/bin/battery-guard-gui.py"
@@ -36,6 +38,27 @@ def acquire_single_instance_lock():
     return fd
 
 
+def load_config():
+    cfg = {"MIN_PCT": 50, "MAX_PCT": 70, "INTERVAL": 2, "LIMIT_MODE": "idle"}
+    bounds = {"MIN_PCT": (10, 90), "MAX_PCT": (20, 100), "INTERVAL": (1, 60)}
+    try:
+        if os.path.exists(CONF_FILE):
+            with open(CONF_FILE, "r", encoding="utf-8") as f:
+                for line in f:
+                    if "=" in line:
+                        k, v = line.strip().split("=", 1)
+                        if k in bounds and v.isdigit():
+                            lo, hi = bounds[k]
+                            cfg[k] = max(lo, min(hi, int(v)))
+                        elif k == "LIMIT_MODE" and v in ("idle", "discharge"):
+                            cfg[k] = v
+    except OSError:
+        pass
+    if cfg["MIN_PCT"] >= cfg["MAX_PCT"]:
+        cfg["MIN_PCT"], cfg["MAX_PCT"] = 50, 70
+    return cfg
+
+
 def icon_for_state(css_class):
     mapping = {
         "charging": "battery-good-charging",
@@ -50,6 +73,10 @@ def icon_for_state(css_class):
 
 class BatteryGuardTray:
     def __init__(self):
+        self._updating_ui = False
+        self._busy = False
+        self.current_limit_mode = load_config()["LIMIT_MODE"]
+
         self.indicator = AppIndicator.Indicator.new(
             "pixelbook-battery-guard",
             "battery",
@@ -67,6 +94,18 @@ class BatteryGuardTray:
         self.detail_item = Gtk.MenuItem(label="实时电流: -- | 区间: --")
         self.detail_item.set_sensitive(False)
         self.menu.append(self.detail_item)
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        self.mode_idle_item = Gtk.RadioMenuItem(label="模式: 旁路供电 (idle)")
+        self.mode_discharge_item = Gtk.RadioMenuItem.new_with_label_from_widget(
+            self.mode_idle_item, "模式: 静音放电 (force-discharge)"
+        )
+        self._sync_mode_radios(self.current_limit_mode)
+        self.mode_idle_item.connect("toggled", self.on_mode_toggled, "idle")
+        self.mode_discharge_item.connect("toggled", self.on_mode_toggled, "discharge")
+        self.menu.append(self.mode_idle_item)
+        self.menu.append(self.mode_discharge_item)
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
@@ -96,12 +135,40 @@ class BatteryGuardTray:
         GLib.timeout_add_seconds(REFRESH_SECONDS, self.refresh_status)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.refresh_status)
 
+    def _sync_mode_radios(self, limit_mode):
+        self._updating_ui = True
+        try:
+            self.current_limit_mode = limit_mode
+            if limit_mode == "discharge":
+                self.mode_discharge_item.set_active(True)
+            else:
+                self.mode_idle_item.set_active(True)
+        finally:
+            self._updating_ui = False
+
+    def _set_actions_sensitive(self, sensitive):
+        self._busy = not sensitive
+        self.mode_idle_item.set_sensitive(sensitive)
+        self.mode_discharge_item.set_sensitive(sensitive)
+        self.run_now_item.set_sensitive(sensitive)
+
+    def _send_notification(self, msg):
+        if shutil.which("notify-send"):
+            try:
+                subprocess.run(
+                    ["notify-send", "-i", "battery", "-t", "3000", "Pixelbook 电池管家", msg],
+                    check=False,
+                )
+            except OSError:
+                pass
+
     def refresh_status(self):
         def worker():
             text = "🔋 N/A"
             css_class = "error"
             status_line = "无法读取电池状态"
             detail_line = "请检查电池接口"
+            limit_mode = load_config()["LIMIT_MODE"]
 
             try:
                 res = subprocess.run([STATUS_BIN], capture_output=True, text=True, timeout=5)
@@ -129,12 +196,57 @@ class BatteryGuardTray:
                 self.indicator.set_title(f"Pixelbook 电池管家 - {status_line}")
                 self.status_item.set_label(status_line)
                 self.detail_item.set_label(detail_line)
+                if not self._busy:
+                    self._sync_mode_radios(limit_mode)
                 return False
 
             GLib.idle_add(update_ui)
 
         threading.Thread(target=worker, daemon=True).start()
         return True
+
+    def on_mode_toggled(self, widget, target_mode):
+        if self._updating_ui or self._busy or not widget.get_active():
+            return
+        if target_mode == self.current_limit_mode:
+            return
+
+        cfg = load_config()
+        self._set_actions_sensitive(False)
+
+        def worker():
+            msg = "切换模式失败"
+            try:
+                res = subprocess.run(
+                    [
+                        "pkexec",
+                        APPLY_BIN,
+                        str(cfg["MIN_PCT"]),
+                        str(cfg["MAX_PCT"]),
+                        str(cfg["INTERVAL"]),
+                        target_mode,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if res.returncode == 0:
+                    msg = res.stdout.strip() or f"已切换模式：{target_mode}"
+                else:
+                    msg = res.stderr.strip() or res.stdout.strip() or f"退出码 {res.returncode}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                msg = str(exc)
+
+            self._send_notification(msg)
+
+            def finish():
+                self._set_actions_sensitive(True)
+                self.refresh_status()
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def on_open_gui(self, _widget):
         try:
@@ -143,7 +255,9 @@ class BatteryGuardTray:
             pass
 
     def on_run_now(self, _widget):
-        self.run_now_item.set_sensitive(False)
+        if self._busy:
+            return
+        self._set_actions_sensitive(False)
 
         def worker():
             msg = "执行失败"
@@ -158,17 +272,10 @@ class BatteryGuardTray:
             except (OSError, subprocess.SubprocessError) as exc:
                 msg = str(exc)
 
-            if shutil.which("notify-send"):
-                try:
-                    subprocess.run(
-                        ["notify-send", "-i", "battery", "-t", "3000", "Pixelbook 电池管家", msg],
-                        check=False,
-                    )
-                except OSError:
-                    pass
+            self._send_notification(msg)
 
             def finish():
-                self.run_now_item.set_sensitive(True)
+                self._set_actions_sensitive(True)
                 self.refresh_status()
                 return False
 
