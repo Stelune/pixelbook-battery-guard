@@ -9,7 +9,7 @@
 * **插电瞬时触发 + 双重守护**：新增 `udev` 电源接入规则，拔插 USB-C 电源瞬间自动重新应用限充策略，配合 `systemd` 定时巡检与 `system-sleep` 唤醒钩子消除所有盲区。
 * **安全持久化迟滞状态机**：状态保存在 `/var/lib/battery-guard/state`，跨越阈值即持久化，避免拔插电源或重启导致区间内误充；配置文件采用纯字段解析且严格校验整数范围，兼容 Fedora SELinux。
 * **规范的 Systemd 管理**：通过 `/etc/systemd/system/battery-guard.timer.d/override.conf` drop-in 动态调整检查间隔，不污染包管理文件。
-* **GTK4 图形界面**：实时显示当前电量、充电模式与电流，异步调用 `pkexec` 不卡顿，支持随时调整充电下限、断电上限、巡检间隔与手动触发检查。
+* **GTK4 图形界面**：实时显示当前电量、充电模式与电流，异步调用 `pkexec` 不卡顿，支持随时调整充电下限、断电上限、巡检间隔、**静音模式切换（旁路供电 `idle` / 静音放电 `force-discharge`）**与手动触发检查。
 * **系统托盘后台图标**：内置 `AyatanaAppIndicator3` / `AppIndicator3`（StatusNotifierItem）托盘程序，开机自动驻留 KDE Plasma / GNOME / Waybar 状态栏，实时显示真实电量与供电模式，点击即可打开设置或立即检查。
 * **Waybar 原生集成**：基于 sysfs 的 JSON 状态输出脚本，**无需 `pkexec` root 权限**即可实时显示真实电量、充放电模式与电流。
 
@@ -60,6 +60,7 @@ nohup /usr/local/bin/battery-guard-tray.py >/dev/null 2>&1 &
 ```css
 #custom-pixelbook-battery.charging { color: #a6e3a1; }
 #custom-pixelbook-battery.idle { color: #89b4fa; }
+#custom-pixelbook-battery.discharge { color: #f9e2af; }
 #custom-pixelbook-battery.discharging { color: #cdd6f4; }
 #custom-pixelbook-battery.critical { color: #f38ba8; }
 ```

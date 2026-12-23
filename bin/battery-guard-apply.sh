@@ -1,18 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
-    echo "用法: $0 <MIN_PCT:10-90> <MAX_PCT:20-100> <INTERVAL_MIN:1-60>" >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    echo "用法: $0 <MIN_PCT:10-90> <MAX_PCT:20-100> <INTERVAL_MIN:1-60> [LIMIT_MODE:idle|discharge]" >&2
     exit 1
 fi
 
 MIN_PCT="$1"
 MAX_PCT="$2"
 INTERVAL="$3"
+LIMIT_MODE="${4:-idle}"
 
-# 严格校验参数必须为纯正整数，杜绝配置/命令注入
+# 严格校验参数，杜绝配置/命令注入
 if ! [[ "$MIN_PCT" =~ ^[0-9]+$ && "$MAX_PCT" =~ ^[0-9]+$ && "$INTERVAL" =~ ^[0-9]+$ ]]; then
-    echo "错误：所有参数必须为纯整数" >&2
+    echo "错误：阈值与间隔参数必须为纯整数" >&2
     exit 1
 fi
 
@@ -36,6 +37,11 @@ if [ "$INTERVAL" -lt 1 ] || [ "$INTERVAL" -gt 60 ]; then
     exit 1
 fi
 
+if [ "$LIMIT_MODE" != "idle" ] && [ "$LIMIT_MODE" != "discharge" ]; then
+    echo "错误：静音模式仅支持 idle 或 discharge" >&2
+    exit 1
+fi
+
 # 原子写入配置文件
 TMP_CONF=$(mktemp /etc/battery-guard.conf.XXXXXX)
 trap 'rm -f "$TMP_CONF"' EXIT
@@ -43,6 +49,7 @@ cat << EOF > "$TMP_CONF"
 MIN_PCT=${MIN_PCT}
 MAX_PCT=${MAX_PCT}
 INTERVAL=${INTERVAL}
+LIMIT_MODE=${LIMIT_MODE}
 EOF
 chmod 644 "$TMP_CONF"
 mv -f "$TMP_CONF" /etc/battery-guard.conf
@@ -65,12 +72,18 @@ fi
 systemctl daemon-reload
 systemctl restart battery-guard.timer
 
-# 立即执行一次检查使新阈值马上生效
+# 立即执行一次检查使新阈值与模式马上生效
 GUARD_BIN="/usr/local/bin/battery-guard.sh"
 STATUS_OUT=""
 if [ -x "$GUARD_BIN" ]; then
     STATUS_OUT=$("$GUARD_BIN" 2>&1 || true)
 fi
 
-echo "配置已保存：${MIN_PCT}% - ${MAX_PCT}%，每 ${INTERVAL} 分钟检查一次。"
+if [ "$LIMIT_MODE" = "discharge" ]; then
+    MODE_TEXT="静音放电 (force-discharge)"
+else
+    MODE_TEXT="旁路供电 (idle)"
+fi
+
+echo "配置已保存：${MIN_PCT}% - ${MAX_PCT}%，每 ${INTERVAL} 分钟检查，模式：${MODE_TEXT}。"
 [ -n "$STATUS_OUT" ] && echo "$STATUS_OUT"

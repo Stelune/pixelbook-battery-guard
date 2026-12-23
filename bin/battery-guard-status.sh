@@ -10,6 +10,7 @@ CHARGE_BEHAVIOUR_FILE="${BAT_DIR}/charge_behaviour"
 # 安全解析配置（禁止 source）
 MIN_PCT=50
 MAX_PCT=70
+LIMIT_MODE="idle"
 if [ -r "$CONF_FILE" ]; then
     while IFS='=' read -r key val; do
         key="${key//[[:space:]]/}"
@@ -17,6 +18,11 @@ if [ -r "$CONF_FILE" ]; then
         case "$key" in
             MIN_PCT) [[ "$val" =~ ^[0-9]+$ ]] && MIN_PCT="$val" ;;
             MAX_PCT) [[ "$val" =~ ^[0-9]+$ ]] && MAX_PCT="$val" ;;
+            LIMIT_MODE)
+                if [ "$val" = "idle" ] || [ "$val" = "discharge" ]; then
+                    LIMIT_MODE="$val"
+                fi
+                ;;
         esac
     done < "$CONF_FILE"
 fi
@@ -24,8 +30,7 @@ fi
 REAL_PCT=""
 CURRENT_MA="0"
 IS_PLUGGED=0
-IS_IDLE=0
-IS_DISCHARGING=0
+STATE_KIND="charging"
 
 # 优先读取内核 sysfs（无需 root / pkexec）
 if [ -r "${BAT_DIR}/charge_now" ] && [ -r "${BAT_DIR}/charge_full" ]; then
@@ -50,19 +55,28 @@ if [ -r "${BAT_DIR}/charge_now" ] && [ -r "${BAT_DIR}/charge_full" ]; then
         IS_PLUGGED=1
     fi
 
-    if [ "$IS_PLUGGED" -eq 0 ] || [ "$BAT_STATUS" = "Discharging" ]; then
-        IS_DISCHARGING=1
+    BEHAVIOUR=""
+    [ -r "$CHARGE_BEHAVIOUR_FILE" ] && BEHAVIOUR=$(grep -o '\[[^]]*\]' "$CHARGE_BEHAVIOUR_FILE" 2>/dev/null | tr -d '[]')
+    SAVED_STATE=""
+    [ -r "$STATE_FILE" ] && SAVED_STATE=$(head -n 1 "$STATE_FILE" 2>/dev/null | tr -d '[:space:]')
+
+    if [ "$IS_PLUGGED" -eq 0 ]; then
+        STATE_KIND="discharging"
     elif [ "$BAT_STATUS" = "Charging" ] && [ "$CURRENT_MA" -gt 0 ]; then
-        # 即使内核 charge_behaviour 缓存仍是 inhibit-charge，只要有正向充电电流就如实显示充电中
-        IS_IDLE=0
-    else
-        BEHAVIOUR=""
-        [ -r "$CHARGE_BEHAVIOUR_FILE" ] && BEHAVIOUR=$(grep -o '\[[^]]*\]' "$CHARGE_BEHAVIOUR_FILE" 2>/dev/null | tr -d '[]')
-        SAVED_STATE=""
-        [ -r "$STATE_FILE" ] && SAVED_STATE=$(head -n 1 "$STATE_FILE" 2>/dev/null | tr -d '[:space:]')
-        if [ "$BEHAVIOUR" = "inhibit-charge" ] || { [ "$CURRENT_MA" -eq 0 ] && [ "$SAVED_STATE" = "idle" ]; }; then
-            IS_IDLE=1
+        # 即使内核 charge_behaviour 缓存未刷新，只要有正向充电电流就如实显示充电中
+        STATE_KIND="charging"
+    elif [ "$BEHAVIOUR" = "force-discharge" ]; then
+        STATE_KIND="discharge"
+    elif [ "$BAT_STATUS" = "Discharging" ]; then
+        if [ "$LIMIT_MODE" = "discharge" ] && [ "$SAVED_STATE" = "idle" ]; then
+            STATE_KIND="discharge"
+        else
+            STATE_KIND="discharging"
         fi
+    elif [ "$BEHAVIOUR" = "inhibit-charge" ] || { [ "$CURRENT_MA" -eq 0 ] && [ "$SAVED_STATE" = "idle" ]; }; then
+        STATE_KIND="idle"
+    else
+        STATE_KIND="charging"
     fi
 else
     # 回退到 ectool
@@ -78,10 +92,15 @@ else
             [[ "${CURRENT:-}" =~ ^-?[0-9]+$ ]] && CURRENT_MA="$CURRENT"
             [ "$(printf '%s\n' "$FLAGS" | grep -wc "AC_PRESENT")" -gt 0 ] && IS_PLUGGED=1
             IS_CHARGING=$(printf '%s\n' "$FLAGS" | grep -wc "CHARGING")
+            IS_DISCHARGING=$(printf '%s\n' "$FLAGS" | grep -wc "DISCHARGING")
             if [ "$IS_PLUGGED" -eq 0 ]; then
-                IS_DISCHARGING=1
-            elif [ "$IS_CHARGING" -eq 0 ] || [ "$CURRENT_MA" -eq 0 ]; then
-                IS_IDLE=1
+                STATE_KIND="discharging"
+            elif [ "$IS_CHARGING" -gt 0 ] && [ "$CURRENT_MA" -gt 0 ]; then
+                STATE_KIND="charging"
+            elif [ "$IS_DISCHARGING" -gt 0 ] && [ "$LIMIT_MODE" = "discharge" ]; then
+                STATE_KIND="discharge"
+            else
+                STATE_KIND="idle"
             fi
         fi
     fi
@@ -92,20 +111,29 @@ if [[ ! "$REAL_PCT" =~ ^[0-9]+$ ]]; then
     exit 0
 fi
 
-if [ "$IS_DISCHARGING" -eq 1 ]; then
-    ICON="🔋"
-    MODE="电池放电"
-    CLASS="discharging"
-    [ "$REAL_PCT" -le 20 ] && CLASS="critical"
-elif [ "$IS_IDLE" -eq 1 ]; then
-    ICON="🔌"
-    MODE="旁路供电 (idle)"
-    CLASS="idle"
-else
-    ICON="⚡"
-    MODE="充电中 (normal)"
-    CLASS="charging"
-fi
+case "$STATE_KIND" in
+    discharging)
+        ICON="🔋"
+        MODE="电池放电"
+        CLASS="discharging"
+        [ "$REAL_PCT" -le 20 ] && CLASS="critical"
+        ;;
+    discharge)
+        ICON="🔇"
+        MODE="静音放电 (force-discharge)"
+        CLASS="discharge"
+        ;;
+    idle)
+        ICON="🔌"
+        MODE="旁路供电 (idle)"
+        CLASS="idle"
+        ;;
+    *)
+        ICON="⚡"
+        MODE="充电中 (normal)"
+        CLASS="charging"
+        ;;
+esac
 
 TOOLTIP="真实电量: ${REAL_PCT}%\\n当前模式: ${MODE}\\n实时电流: ${CURRENT_MA} mA\\n设定区间: ${MIN_PCT}% - ${MAX_PCT}%\\n左键: 打开设置 | 右键: 立即检查"
 

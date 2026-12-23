@@ -40,6 +40,7 @@ def icon_for_state(css_class):
     mapping = {
         "charging": "battery-good-charging",
         "idle": "battery-full-charged",
+        "discharge": "battery-good",
         "discharging": "battery-good",
         "critical": "battery-caution",
         "error": "battery-missing",

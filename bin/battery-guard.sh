@@ -19,6 +19,7 @@ CHARGE_BEHAVIOUR_FILE="${BAT_DIR}/charge_behaviour"
 # 安全解析配置文件（禁止 source，避免命令注入）
 MIN_PCT=50
 MAX_PCT=70
+LIMIT_MODE="idle"
 if [ -r "$CONF_FILE" ]; then
     while IFS='=' read -r key val; do
         key="${key//[[:space:]]/}"
@@ -26,6 +27,11 @@ if [ -r "$CONF_FILE" ]; then
         case "$key" in
             MIN_PCT) [[ "$val" =~ ^[0-9]+$ ]] && MIN_PCT="$val" ;;
             MAX_PCT) [[ "$val" =~ ^[0-9]+$ ]] && MAX_PCT="$val" ;;
+            LIMIT_MODE)
+                if [ "$val" = "idle" ] || [ "$val" = "discharge" ]; then
+                    LIMIT_MODE="$val"
+                fi
+                ;;
         esac
     done < "$CONF_FILE"
 fi
@@ -44,7 +50,7 @@ install -d -m 755 "$STATE_DIR" "$RUN_DIR" 2>/dev/null || {
     chmod 755 "$STATE_DIR" "$RUN_DIR"
 }
 
-# 读取上次迟滞目标状态
+# 读取上次迟滞目标状态（idle 表示处于限充保持阶段，normal 表示正常充电阶段）
 TARGET_STATE="normal"
 if [ -r "$STATE_FILE" ]; then
     SAVED_STATE=$(head -n 1 "$STATE_FILE" 2>/dev/null | tr -d '[:space:]')
@@ -93,20 +99,24 @@ if [ "$USE_SYSFS" -eq 1 ]; then
     # 更新迟滞状态并始终持久化，防止拔电/插电丢失状态
     if [ "$REAL_PCT" -ge "$MAX_PCT" ]; then
         TARGET_STATE="idle"
-    elif [ "$REAL_PCT" -le "$MIN_PCT" ]; then
+    elif [ "$REAL_PCT" -le "$MIN_PCT" ] || [ "$REAL_PCT" -le 15 ]; then
         TARGET_STATE="normal"
     fi
     printf '%s\n' "$TARGET_STATE" > "$STATE_FILE"
 
     CURRENT_BEHAVIOUR=$(grep -o '\[[^]]*\]' "$CHARGE_BEHAVIOUR_FILE" 2>/dev/null | tr -d '[]')
     if [ "$TARGET_STATE" = "idle" ]; then
-        DESIRED_BEHAVIOUR="inhibit-charge"
+        if [ "$LIMIT_MODE" = "discharge" ]; then
+            DESIRED_BEHAVIOUR="force-discharge"
+        else
+            DESIRED_BEHAVIOUR="inhibit-charge"
+        fi
     else
         DESIRED_BEHAVIOUR="auto"
     fi
 
     # 注意：Chrome EC 在拔插 USB-C 电源后会自动复位为 normal，
-    # 但内核 cros-charge-control 驱动仍缓存旧的 [inhibit-charge]，
+    # 但内核 cros-charge-control 驱动仍缓存旧的状态，
     # 因此必须同时结合真实充电电流判断是否需要重新下发指令。
     NEED_APPLY=0
     if [ "$FORCE" -eq 1 ] || [ "$CURRENT_BEHAVIOUR" != "$DESIRED_BEHAVIOUR" ]; then
@@ -120,11 +130,11 @@ if [ "$USE_SYSFS" -eq 1 ]; then
     ACTION="保持现状"
     if [ "$NEED_APPLY" -eq 1 ]; then
         if printf '%s\n' "$DESIRED_BEHAVIOUR" > "$CHARGE_BEHAVIOUR_FILE" 2>/dev/null; then
-            if [ "$TARGET_STATE" = "idle" ]; then
-                ACTION="已触发断电 (inhibit-charge)"
-            else
-                ACTION="已恢复充电 (auto)"
-            fi
+            case "$DESIRED_BEHAVIOUR" in
+                inhibit-charge) ACTION="已触发旁路供电 (inhibit-charge)" ;;
+                force-discharge) ACTION="已触发静音放电 (force-discharge)" ;;
+                auto) ACTION="已恢复充电 (auto)" ;;
+            esac
         else
             echo "错误：写入 ${CHARGE_BEHAVIOUR_FILE} (${DESIRED_BEHAVIOUR}) 失败" >&2
             exit 1
@@ -161,7 +171,7 @@ IS_CHARGING=$(printf '%s\n' "$FLAGS" | grep -wc "CHARGING")
 # 更新并持久化迟滞状态
 if [ "$REAL_PCT" -ge "$MAX_PCT" ]; then
     TARGET_STATE="idle"
-elif [ "$REAL_PCT" -le "$MIN_PCT" ]; then
+elif [ "$REAL_PCT" -le "$MIN_PCT" ] || [ "$REAL_PCT" -le 15 ]; then
     TARGET_STATE="normal"
 fi
 printf '%s\n' "$TARGET_STATE" > "$STATE_FILE"
@@ -169,14 +179,24 @@ printf '%s\n' "$TARGET_STATE" > "$STATE_FILE"
 APPLIED_STATE=""
 [ -r "$APPLIED_FILE" ] && APPLIED_STATE=$(head -n 1 "$APPLIED_FILE" 2>/dev/null | tr -d '[:space:]')
 
+if [ "$TARGET_STATE" = "idle" ]; then
+    DESIRED_EC_MODE="$LIMIT_MODE"
+else
+    DESIRED_EC_MODE="normal"
+fi
+
 ACTION="保持现状"
 if [ "$TARGET_STATE" = "idle" ]; then
-    if [ "$FORCE" -eq 1 ] || [ "$APPLIED_STATE" != "idle" ] || { [ "$IS_CHARGING" -gt 0 ] && [ "$CURRENT" -gt 0 ]; }; then
-        if ERR=$("$ECTOOL" chargecontrol idle 2>&1); then
-            printf 'idle\n' > "$APPLIED_FILE"
-            ACTION="已触发断电 (idle)"
+    if [ "$FORCE" -eq 1 ] || [ "$APPLIED_STATE" != "$DESIRED_EC_MODE" ] || { [ "$IS_CHARGING" -gt 0 ] && [ "$CURRENT" -gt 0 ]; }; then
+        if ERR=$("$ECTOOL" chargecontrol "$DESIRED_EC_MODE" 2>&1); then
+            printf '%s\n' "$DESIRED_EC_MODE" > "$APPLIED_FILE"
+            if [ "$DESIRED_EC_MODE" = "discharge" ]; then
+                ACTION="已触发静音放电 (discharge)"
+            else
+                ACTION="已触发旁路供电 (idle)"
+            fi
         else
-            echo "错误：ectool chargecontrol idle 失败: ${ERR}" >&2
+            echo "错误：ectool chargecontrol ${DESIRED_EC_MODE} 失败: ${ERR}" >&2
             exit 1
         fi
     fi
@@ -192,4 +212,4 @@ else
     fi
 fi
 
-echo "真实电量: ${REAL_PCT}% | 电流: ${CURRENT} mA | 设定区间: ${MIN_PCT}%-${MAX_PCT}% | 动作: ${ACTION}"
+echo "真实电量: ${REAL_PCT}% | 电流: ${CURRENT} mA | 设定区间: ${MIN_PCT}%-${MAX_PCT}% | 模式: ${DESIRED_EC_MODE} | 动作: ${ACTION}"
