@@ -12,6 +12,7 @@ CONF_FILE = "/etc/battery-guard.conf"
 APPLY_BIN = "/usr/local/bin/battery-guard-apply.sh"
 GUARD_BIN = "/usr/local/bin/battery-guard.sh"
 STATUS_BIN = "/usr/local/bin/battery-guard-status.sh"
+TRAY_BIN = "/usr/local/bin/battery-guard-tray.py"
 
 LIMIT_MODES = [
     ("idle", "旁路供电 (idle)"),
@@ -151,11 +152,23 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
             def finish():
                 self.set_busy(False, msg)
                 self.refresh_live_status()
+                self.notify_tray_refresh()
                 return False
 
             GLib.idle_add(finish)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def notify_tray_refresh(self):
+        try:
+            subprocess.run(
+                ["pkill", "-USR1", "-f", os.path.basename(TRAY_BIN)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError:
+            pass
 
     def on_save_clicked(self, _button):
         min_v = int(self.min_spin.get_value())
@@ -186,7 +199,20 @@ class BatteryGuardApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="com.pixelbook.BatteryGuard")
 
+    def ensure_tray_running(self):
+        if os.path.exists(TRAY_BIN):
+            try:
+                subprocess.Popen(
+                    [TRAY_BIN],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except OSError:
+                pass
+
     def do_activate(self):
+        self.ensure_tray_running()
         win = BatteryGuardWindow(self)
         win.present()
 

@@ -94,6 +94,7 @@ class BatteryGuardTray:
 
         self.refresh_status()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self.refresh_status)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.refresh_status)
 
     def refresh_status(self):
         def worker():
