@@ -1,0 +1,3 @@
+# Trigger Pixelbook Battery Guard immediately when AC power is plugged in,
+# because Chrome EC resets charge control back to normal on AC reconnect.
+ACTION=="change", SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ENV{POWER_SUPPLY_ONLINE}=="1", TAG+="systemd", ENV{SYSTEMD_WANTS}="battery-guard.service"

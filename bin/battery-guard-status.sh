@@ -25,6 +25,7 @@ REAL_PCT=""
 CURRENT_MA="0"
 IS_PLUGGED=0
 IS_IDLE=0
+IS_DISCHARGING=0
 
 # 优先读取内核 sysfs（无需 root / pkexec）
 if [ -r "${BAT_DIR}/charge_now" ] && [ -r "${BAT_DIR}/charge_full" ]; then
@@ -41,15 +42,20 @@ if [ -r "${BAT_DIR}/charge_now" ] && [ -r "${BAT_DIR}/charge_full" ]; then
         [[ "$CUR_UA" =~ ^-?[0-9]+$ ]] && CURRENT_MA=$((CUR_UA / 1000))
     fi
 
+    BAT_STATUS=$(cat "${BAT_DIR}/status" 2>/dev/null)
     if [ -r "$AC_ONLINE_FILE" ]; then
         AC_VAL=$(cat "$AC_ONLINE_FILE" 2>/dev/null)
         [ "$AC_VAL" = "1" ] && IS_PLUGGED=1
-    else
-        BAT_STATUS=$(cat "${BAT_DIR}/status" 2>/dev/null)
-        [ "$BAT_STATUS" != "Discharging" ] && IS_PLUGGED=1
+    elif [ "$BAT_STATUS" != "Discharging" ]; then
+        IS_PLUGGED=1
     fi
 
-    if [ "$IS_PLUGGED" -eq 1 ]; then
+    if [ "$IS_PLUGGED" -eq 0 ] || [ "$BAT_STATUS" = "Discharging" ]; then
+        IS_DISCHARGING=1
+    elif [ "$BAT_STATUS" = "Charging" ] && [ "$CURRENT_MA" -gt 0 ]; then
+        # 即使内核 charge_behaviour 缓存仍是 inhibit-charge，只要有正向充电电流就如实显示充电中
+        IS_IDLE=0
+    else
         BEHAVIOUR=""
         [ -r "$CHARGE_BEHAVIOUR_FILE" ] && BEHAVIOUR=$(grep -o '\[[^]]*\]' "$CHARGE_BEHAVIOUR_FILE" 2>/dev/null | tr -d '[]')
         SAVED_STATE=""
@@ -72,7 +78,9 @@ else
             [[ "${CURRENT:-}" =~ ^-?[0-9]+$ ]] && CURRENT_MA="$CURRENT"
             [ "$(printf '%s\n' "$FLAGS" | grep -wc "AC_PRESENT")" -gt 0 ] && IS_PLUGGED=1
             IS_CHARGING=$(printf '%s\n' "$FLAGS" | grep -wc "CHARGING")
-            if [ "$IS_PLUGGED" -eq 1 ] && { [ "$IS_CHARGING" -eq 0 ] || [ "$CURRENT_MA" -eq 0 ]; }; then
+            if [ "$IS_PLUGGED" -eq 0 ]; then
+                IS_DISCHARGING=1
+            elif [ "$IS_CHARGING" -eq 0 ] || [ "$CURRENT_MA" -eq 0 ]; then
                 IS_IDLE=1
             fi
         fi
@@ -84,7 +92,7 @@ if [[ ! "$REAL_PCT" =~ ^[0-9]+$ ]]; then
     exit 0
 fi
 
-if [ "$IS_PLUGGED" -eq 0 ]; then
+if [ "$IS_DISCHARGING" -eq 1 ]; then
     ICON="🔋"
     MODE="电池放电"
     CLASS="discharging"

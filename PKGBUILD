@@ -1,6 +1,6 @@
 # Maintainer: Stelune <chaotingzhang1@gmail.com>
 pkgname=pixelbook-battery-guard
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="Lightweight Chrome EC battery charge threshold controller with GTK4 GUI, system tray icon, and Waybar support for Pixelbook 2017"
 arch=('any')
@@ -39,6 +39,8 @@ EOF
     install -Dm644 "${src}/assets/battery-guard-tray.desktop" "${pkgdir}/etc/xdg/autostart/battery-guard-tray.desktop"
     install -Dm644 "${src}/assets/50-pixelbook-battery-guard.rules" \
         "${pkgdir}/usr/share/polkit-1/rules.d/50-pixelbook-battery-guard.rules"
+    install -Dm644 "${src}/assets/99-pixelbook-battery-guard.rules" \
+        "${pkgdir}/usr/lib/udev/rules.d/99-pixelbook-battery-guard.rules"
 
     sed -i 's|/usr/local/bin/|/usr/bin/|g' \
         "${pkgdir}/usr/lib/systemd/system/battery-guard.service" \

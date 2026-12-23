@@ -21,8 +21,11 @@ rm -f /usr/local/bin/battery-guard-tray.py
 rm -f /usr/share/applications/battery-guard.desktop
 rm -f /etc/xdg/autostart/battery-guard-tray.desktop
 rm -f /etc/polkit-1/rules.d/50-pixelbook-battery-guard.rules
+rm -f /etc/udev/rules.d/99-pixelbook-battery-guard.rules
 rm -f /etc/battery-guard.conf
 rm -rf /var/lib/battery-guard /run/battery-guard /tmp/battery_guard_state
+
+udevadm control --reload-rules 2>/dev/null || true
 
 systemctl daemon-reload
 

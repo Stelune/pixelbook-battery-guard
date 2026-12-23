@@ -57,6 +57,11 @@ OnUnitActiveSec=
 OnUnitActiveSec=${INTERVAL}min
 EOF
 
+# 兼容 Fedora 等开启 SELinux 的发行版，确保上下文正确
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -F /etc/battery-guard.conf "${DROPIN_DIR}" "${DROPIN_DIR}/override.conf" 2>/dev/null || true
+fi
+
 systemctl daemon-reload
 systemctl restart battery-guard.timer
 

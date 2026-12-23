@@ -10,8 +10,13 @@ import threading
 import gi
 
 gi.require_version("Gtk", "3.0")
-gi.require_version("AyatanaAppIndicator3", "0.1")
-from gi.repository import AyatanaAppIndicator3, GLib, Gtk
+try:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator
+except ValueError:
+    gi.require_version("AppIndicator3", "0.1")
+    from gi.repository import AppIndicator3 as AppIndicator
+from gi.repository import GLib, Gtk
 
 STATUS_BIN = "/usr/local/bin/battery-guard-status.sh"
 GUARD_BIN = "/usr/local/bin/battery-guard.sh"
@@ -44,12 +49,12 @@ def icon_for_state(css_class):
 
 class BatteryGuardTray:
     def __init__(self):
-        self.indicator = AyatanaAppIndicator3.Indicator.new(
+        self.indicator = AppIndicator.Indicator.new(
             "pixelbook-battery-guard",
             "battery",
-            AyatanaAppIndicator3.IndicatorCategory.HARDWARE,
+            AppIndicator.IndicatorCategory.HARDWARE,
         )
-        self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
+        self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
         self.indicator.set_title("Pixelbook 电池管家")
 
         self.menu = Gtk.Menu()

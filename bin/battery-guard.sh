@@ -71,6 +71,25 @@ if [ "$USE_SYSFS" -eq 1 ]; then
         exit 1
     fi
 
+    CURRENT_MA=0
+    if [ -r "${BAT_DIR}/current_now" ]; then
+        CUR_UA=$(cat "${BAT_DIR}/current_now" 2>/dev/null)
+        [[ "$CUR_UA" =~ ^-?[0-9]+$ ]] && CURRENT_MA=$((CUR_UA / 1000))
+    fi
+
+    BAT_STATUS=$(cat "${BAT_DIR}/status" 2>/dev/null)
+    AC_ONLINE=0
+    if [ -r "$AC_ONLINE_FILE" ]; then
+        [ "$(cat "$AC_ONLINE_FILE" 2>/dev/null)" = "1" ] && AC_ONLINE=1
+    elif [ "$BAT_STATUS" != "Discharging" ]; then
+        AC_ONLINE=1
+    fi
+
+    IS_ACTUALLY_CHARGING=0
+    if [ "$BAT_STATUS" = "Charging" ] && [ "$CURRENT_MA" -gt 0 ]; then
+        IS_ACTUALLY_CHARGING=1
+    fi
+
     # 更新迟滞状态并始终持久化，防止拔电/插电丢失状态
     if [ "$REAL_PCT" -ge "$MAX_PCT" ]; then
         TARGET_STATE="idle"
@@ -86,8 +105,20 @@ if [ "$USE_SYSFS" -eq 1 ]; then
         DESIRED_BEHAVIOUR="auto"
     fi
 
-    ACTION="保持现状"
+    # 注意：Chrome EC 在拔插 USB-C 电源后会自动复位为 normal，
+    # 但内核 cros-charge-control 驱动仍缓存旧的 [inhibit-charge]，
+    # 因此必须同时结合真实充电电流判断是否需要重新下发指令。
+    NEED_APPLY=0
     if [ "$FORCE" -eq 1 ] || [ "$CURRENT_BEHAVIOUR" != "$DESIRED_BEHAVIOUR" ]; then
+        NEED_APPLY=1
+    elif [ "$TARGET_STATE" = "idle" ] && [ "$IS_ACTUALLY_CHARGING" -eq 1 ]; then
+        NEED_APPLY=1
+    elif [ "$TARGET_STATE" = "normal" ] && [ "$AC_ONLINE" -eq 1 ] && [ "$IS_ACTUALLY_CHARGING" -eq 0 ] && [ "$REAL_PCT" -lt 98 ]; then
+        NEED_APPLY=1
+    fi
+
+    ACTION="保持现状"
+    if [ "$NEED_APPLY" -eq 1 ]; then
         if printf '%s\n' "$DESIRED_BEHAVIOUR" > "$CHARGE_BEHAVIOUR_FILE" 2>/dev/null; then
             if [ "$TARGET_STATE" = "idle" ]; then
                 ACTION="已触发断电 (inhibit-charge)"
@@ -100,7 +131,7 @@ if [ "$USE_SYSFS" -eq 1 ]; then
         fi
     fi
 
-    echo "真实电量: ${REAL_PCT}% | 设定区间: ${MIN_PCT}%-${MAX_PCT}% | 模式: ${DESIRED_BEHAVIOUR} | 动作: ${ACTION}"
+    echo "真实电量: ${REAL_PCT}% | 电流: ${CURRENT_MA} mA | 设定区间: ${MIN_PCT}%-${MAX_PCT}% | 模式: ${DESIRED_BEHAVIOUR} | 动作: ${ACTION}"
     exit 0
 fi
 
@@ -161,4 +192,4 @@ else
     fi
 fi
 
-echo "真实电量: ${REAL_PCT}% | 设定区间: ${MIN_PCT}%-${MAX_PCT}% | 动作: ${ACTION}"
+echo "真实电量: ${REAL_PCT}% | 电流: ${CURRENT} mA | 设定区间: ${MIN_PCT}%-${MAX_PCT}% | 动作: ${ACTION}"

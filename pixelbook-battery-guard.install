@@ -1,4 +1,5 @@
 post_install() {
+    udevadm control --reload-rules 2>/dev/null || true
     systemctl daemon-reload
     systemctl enable --now battery-guard.timer
     systemctl start battery-guard.service >/dev/null 2>&1 || true
@@ -7,6 +8,7 @@ post_install() {
 
 post_upgrade() {
     rm -f /tmp/battery_guard_state
+    udevadm control --reload-rules 2>/dev/null || true
     systemctl daemon-reload
     systemctl try-restart battery-guard.timer
     systemctl start battery-guard.service >/dev/null 2>&1 || true
