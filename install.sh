@@ -28,6 +28,7 @@ if [ ! -f /etc/battery-guard.conf ]; then
 MIN_PCT=50
 MAX_PCT=70
 INTERVAL=2
+WORK_MODE=guard
 LIMIT_MODE=idle
 EOF
     chmod 644 /etc/battery-guard.conf

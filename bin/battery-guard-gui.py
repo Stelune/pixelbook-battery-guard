@@ -14,6 +14,13 @@ GUARD_BIN = "/usr/local/bin/battery-guard.sh"
 STATUS_BIN = "/usr/local/bin/battery-guard-status.sh"
 TRAY_BIN = "/usr/local/bin/battery-guard-tray.py"
 
+WORK_MODES = [
+    ("guard", "🛡 保护模式", "按上下限自动切换，支持旁路供电或静音放电"),
+    ("bypass", "🔌 旁路供电", "无视当前电量，强制旁路供电不充电 (inhibit-charge)"),
+    ("charge", "⚡ 充电模式", "无视当前电量，恢复正常充电至满电 (auto)"),
+    ("battery", "🔋 电池供电", "无视当前电量，强制由电池供电 (force-discharge)"),
+]
+
 LIMIT_MODES = [
     ("idle", "旁路供电 (idle)"),
     ("discharge", "静音放电 (force-discharge)"),
@@ -23,15 +30,18 @@ LIMIT_MODES = [
 class BatteryGuardWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Pixelbook 电池管家")
-        self.set_default_size(440, 380)
+        self.set_default_size(460, 460)
 
-        min_val, max_val, interval_val, limit_mode = self.load_config()
+        self._updating_ui = False
+        self._busy = False
+        cfg = self.load_config()
+        self.current_work_mode = cfg["WORK_MODE"]
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(20)
-        box.set_margin_bottom(20)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
+        box.set_margin_top(18)
+        box.set_margin_bottom(18)
+        box.set_margin_start(18)
+        box.set_margin_end(18)
         self.set_child(box)
 
         self.live_label = Gtk.Label(label="正在读取实时电池状态...", xalign=0)
@@ -40,27 +50,68 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
 
         box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
-        self.min_spin = self.add_spin_row(box, "低于此电量开始充电 (%):", min_val, 10, 90)
-        self.max_spin = self.add_spin_row(box, "高于此电量停止充电 (%):", max_val, 20, 100)
-        self.int_spin = self.add_spin_row(box, "后台检查间隔 (分钟):", interval_val, 1, 60)
+        mode_title = Gtk.Label(label="运行模式（点击立即切换）", xalign=0)
+        mode_title.add_css_class("heading")
+        box.append(mode_title)
 
-        mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        mode_label = Gtk.Label(label="静音模式 (到达上限后):", xalign=0)
-        mode_label.set_hexpand(True)
-        self.mode_dropdown = Gtk.DropDown.new_from_strings([label for _, label in LIMIT_MODES])
-        selected_idx = 1 if limit_mode == "discharge" else 0
-        self.mode_dropdown.set_selected(selected_idx)
-        mode_row.append(mode_label)
-        mode_row.append(self.mode_dropdown)
-        box.append(mode_row)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=10)
+        grid.set_column_homogeneous(True)
+        box.append(grid)
+
+        self.mode_buttons = {}
+        first_btn = None
+        for idx, (mode_key, label, tooltip) in enumerate(WORK_MODES):
+            btn = Gtk.ToggleButton(label=label)
+            btn.set_tooltip_text(tooltip)
+            if first_btn is None:
+                first_btn = btn
+            else:
+                btn.set_group(first_btn)
+            btn.set_active(mode_key == self.current_work_mode)
+            btn.connect("toggled", self.on_work_mode_toggled, mode_key)
+            grid.attach(btn, idx % 2, idx // 2, 1, 1)
+            self.mode_buttons[mode_key] = btn
+
+        self.mode_desc_label = Gtk.Label(xalign=0)
+        self.mode_desc_label.set_wrap(True)
+        self.mode_desc_label.add_css_class("dim-label")
+        box.append(self.mode_desc_label)
+
+        box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        self.guard_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.append(self.guard_box)
+
+        guard_title = Gtk.Label(label="保护模式参数", xalign=0)
+        guard_title.add_css_class("heading")
+        self.guard_box.append(guard_title)
+
+        self.min_spin = self.add_spin_row(
+            self.guard_box, "低于此电量开始充电 (%):", cfg["MIN_PCT"], 10, 90
+        )
+        self.max_spin = self.add_spin_row(
+            self.guard_box, "高于此电量停止充电 (%):", cfg["MAX_PCT"], 20, 100
+        )
+        self.int_spin = self.add_spin_row(
+            self.guard_box, "后台检查间隔 (分钟):", cfg["INTERVAL"], 1, 60
+        )
+
+        limit_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        limit_label = Gtk.Label(label="到达上限方式:", xalign=0)
+        limit_label.set_hexpand(True)
+        self.limit_dropdown = Gtk.DropDown.new_from_strings([label for _, label in LIMIT_MODES])
+        self.limit_dropdown.set_selected(1 if cfg["LIMIT_MODE"] == "discharge" else 0)
+        limit_row.append(limit_label)
+        limit_row.append(self.limit_dropdown)
+        self.guard_box.append(limit_row)
 
         hint_label = Gtk.Label(
-            label="提示：旁路供电零循环但可能存在电感电流声；静音放电彻底消除电流声，会在设定区间内浅放浅充。",
+            label="提示：旁路供电零循环但可能存在电感电流声；静音放电彻底消除电流声，会在区间内浅放浅充。",
             xalign=0,
         )
         hint_label.set_wrap(True)
         hint_label.add_css_class("dim-label")
-        box.append(hint_label)
+        self.guard_box.append(hint_label)
 
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         btn_box.set_homogeneous(True)
@@ -79,6 +130,7 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
         self.status_label.set_wrap(True)
         box.append(self.status_label)
 
+        self.update_mode_ui(self.current_work_mode)
         self.refresh_live_status()
 
     def add_spin_row(self, parent, label_text, value, lower, upper):
@@ -93,7 +145,13 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
         return spin
 
     def load_config(self):
-        cfg = {"MIN_PCT": 50, "MAX_PCT": 70, "INTERVAL": 2, "LIMIT_MODE": "idle"}
+        cfg = {
+            "MIN_PCT": 50,
+            "MAX_PCT": 70,
+            "INTERVAL": 2,
+            "WORK_MODE": "guard",
+            "LIMIT_MODE": "idle",
+        }
         bounds = {"MIN_PCT": (10, 90), "MAX_PCT": (20, 100), "INTERVAL": (1, 60)}
         try:
             if os.path.exists(CONF_FILE):
@@ -104,18 +162,37 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
                             if k in bounds and v.isdigit():
                                 lo, hi = bounds[k]
                                 cfg[k] = max(lo, min(hi, int(v)))
+                            elif k == "WORK_MODE" and v in ("guard", "bypass", "charge", "battery"):
+                                cfg[k] = v
                             elif k == "LIMIT_MODE" and v in ("idle", "discharge"):
                                 cfg[k] = v
         except OSError:
             pass
         if cfg["MIN_PCT"] >= cfg["MAX_PCT"]:
             cfg["MIN_PCT"], cfg["MAX_PCT"] = 50, 70
-        return cfg["MIN_PCT"], cfg["MAX_PCT"], cfg["INTERVAL"], cfg["LIMIT_MODE"]
+        return cfg
+
+    def update_mode_ui(self, work_mode):
+        self._updating_ui = True
+        try:
+            self.current_work_mode = work_mode
+            if work_mode in self.mode_buttons:
+                self.mode_buttons[work_mode].set_active(True)
+            for key, _label, desc in WORK_MODES:
+                if key == work_mode:
+                    self.mode_desc_label.set_text(f"当前策略说明：{desc}")
+                    break
+            self.guard_box.set_sensitive(work_mode == "guard" and not self._busy)
+        finally:
+            self._updating_ui = False
 
     def set_busy(self, busy, message=None):
+        self._busy = busy
+        for btn in self.mode_buttons.values():
+            btn.set_sensitive(not busy)
+        self.guard_box.set_sensitive((not busy) and self.current_work_mode == "guard")
         self.save_btn.set_sensitive(not busy)
         self.run_btn.set_sensitive(not busy)
-        self.mode_dropdown.set_sensitive(not busy)
         if message is not None:
             self.status_label.set_text(message)
 
@@ -127,35 +204,11 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
                 if res.returncode == 0 and res.stdout.strip():
                     data = json.loads(res.stdout.strip())
                     tooltip_lines = data.get("tooltip", "").splitlines()
-                    summary = " | ".join(tooltip_lines[:3]) if tooltip_lines else data.get("text", "")
+                    summary = " | ".join(tooltip_lines[:4]) if tooltip_lines else data.get("text", "")
                     text = f"当前状态：{summary}"
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
             GLib.idle_add(self.live_label.set_text, text)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def run_async_cmd(self, cmd, busy_msg, fail_prefix):
-        self.set_busy(True, busy_msg)
-
-        def worker():
-            try:
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-                if res.returncode == 0:
-                    msg = res.stdout.strip() or "操作成功"
-                else:
-                    err = res.stderr.strip() or res.stdout.strip() or f"退出码 {res.returncode}"
-                    msg = f"{fail_prefix}{err}"
-            except (OSError, subprocess.SubprocessError) as exc:
-                msg = f"{fail_prefix}{exc}"
-
-            def finish():
-                self.set_busy(False, msg)
-                self.refresh_live_status()
-                self.notify_tray_refresh()
-                return False
-
-            GLib.idle_add(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -170,29 +223,86 @@ class BatteryGuardWindow(Gtk.ApplicationWindow):
         except OSError:
             pass
 
-    def on_save_clicked(self, _button):
+    def apply_settings(self, work_mode, busy_msg):
         min_v = int(self.min_spin.get_value())
         max_v = int(self.max_spin.get_value())
         int_v = int(self.int_spin.get_value())
-        idx = self.mode_dropdown.get_selected()
-        mode_v = LIMIT_MODES[idx][0] if 0 <= idx < len(LIMIT_MODES) else "idle"
+        idx = self.limit_dropdown.get_selected()
+        limit_v = LIMIT_MODES[idx][0] if 0 <= idx < len(LIMIT_MODES) else "idle"
 
         if min_v >= max_v:
             self.status_label.set_text("错误：开始充电阈值必须小于停止充电阈值！")
+            self.update_mode_ui(self.current_work_mode)
             return
 
-        self.run_async_cmd(
-            ["pkexec", APPLY_BIN, str(min_v), str(max_v), str(int_v), mode_v],
-            "正在保存并应用配置...",
-            "保存失败或已取消授权：",
-        )
+        prev_mode = self.current_work_mode
+        self.set_busy(True, busy_msg)
+
+        def worker():
+            ok = False
+            try:
+                res = subprocess.run(
+                    ["pkexec", APPLY_BIN, str(min_v), str(max_v), str(int_v), limit_v, work_mode],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if res.returncode == 0:
+                    ok = True
+                    msg = res.stdout.strip() or "操作成功"
+                else:
+                    err = res.stderr.strip() or res.stdout.strip() or f"退出码 {res.returncode}"
+                    msg = f"保存失败或已取消授权：{err}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                msg = f"保存失败：{exc}"
+
+            def finish():
+                self.current_work_mode = work_mode if ok else prev_mode
+                self.set_busy(False, msg)
+                self.update_mode_ui(self.current_work_mode)
+                self.refresh_live_status()
+                self.notify_tray_refresh()
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_work_mode_toggled(self, button, mode_key):
+        if self._updating_ui or self._busy or not button.get_active():
+            return
+        if mode_key == self.current_work_mode:
+            return
+        self.apply_settings(mode_key, f"正在切换模式...")
+
+    def on_save_clicked(self, _button):
+        self.apply_settings(self.current_work_mode, "正在保存并应用配置...")
 
     def on_run_clicked(self, _button):
-        self.run_async_cmd(
-            ["pkexec", GUARD_BIN],
-            "正在检查电池状态...",
-            "执行失败：",
-        )
+        self.set_busy(True, "正在检查电池状态...")
+
+        def worker():
+            try:
+                res = subprocess.run(
+                    ["pkexec", GUARD_BIN], capture_output=True, text=True, timeout=30
+                )
+                if res.returncode == 0:
+                    msg = res.stdout.strip() or "检查完成"
+                else:
+                    err = res.stderr.strip() or res.stdout.strip() or f"退出码 {res.returncode}"
+                    msg = f"执行失败：{err}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                msg = f"执行失败：{exc}"
+
+            def finish():
+                self.set_busy(False, msg)
+                self.refresh_live_status()
+                self.notify_tray_refresh()
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 class BatteryGuardApp(Gtk.Application):

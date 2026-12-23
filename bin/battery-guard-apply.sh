@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    echo "用法: $0 <MIN_PCT:10-90> <MAX_PCT:20-100> <INTERVAL_MIN:1-60> [LIMIT_MODE:idle|discharge]" >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
+    echo "用法: $0 <MIN_PCT:10-90> <MAX_PCT:20-100> <INTERVAL_MIN:1-60> [LIMIT_MODE:idle|discharge] [WORK_MODE:guard|bypass|charge|battery]" >&2
     exit 1
 fi
 
@@ -10,6 +10,7 @@ MIN_PCT="$1"
 MAX_PCT="$2"
 INTERVAL="$3"
 LIMIT_MODE="${4:-idle}"
+WORK_MODE="${5:-guard}"
 
 # 严格校验参数，杜绝配置/命令注入
 if ! [[ "$MIN_PCT" =~ ^[0-9]+$ && "$MAX_PCT" =~ ^[0-9]+$ && "$INTERVAL" =~ ^[0-9]+$ ]]; then
@@ -38,9 +39,17 @@ if [ "$INTERVAL" -lt 1 ] || [ "$INTERVAL" -gt 60 ]; then
 fi
 
 if [ "$LIMIT_MODE" != "idle" ] && [ "$LIMIT_MODE" != "discharge" ]; then
-    echo "错误：静音模式仅支持 idle 或 discharge" >&2
+    echo "错误：保护上限模式仅支持 idle 或 discharge" >&2
     exit 1
 fi
+
+case "$WORK_MODE" in
+    guard|bypass|charge|battery) ;;
+    *)
+        echo "错误：工作模式仅支持 guard、bypass、charge 或 battery" >&2
+        exit 1
+        ;;
+esac
 
 # 原子写入配置文件
 TMP_CONF=$(mktemp /etc/battery-guard.conf.XXXXXX)
@@ -49,6 +58,7 @@ cat << EOF > "$TMP_CONF"
 MIN_PCT=${MIN_PCT}
 MAX_PCT=${MAX_PCT}
 INTERVAL=${INTERVAL}
+WORK_MODE=${WORK_MODE}
 LIMIT_MODE=${LIMIT_MODE}
 EOF
 chmod 644 "$TMP_CONF"
@@ -72,18 +82,25 @@ fi
 systemctl daemon-reload
 systemctl restart battery-guard.timer
 
-# 立即执行一次检查使新阈值与模式马上生效
+# 立即执行一次检查使新策略马上生效
 GUARD_BIN="/usr/local/bin/battery-guard.sh"
 STATUS_OUT=""
 if [ -x "$GUARD_BIN" ]; then
     STATUS_OUT=$("$GUARD_BIN" 2>&1 || true)
 fi
 
-if [ "$LIMIT_MODE" = "discharge" ]; then
-    MODE_TEXT="静音放电 (force-discharge)"
-else
-    MODE_TEXT="旁路供电 (idle)"
-fi
+case "$WORK_MODE" in
+    bypass) SUMMARY="旁路供电（无视电量）" ;;
+    charge) SUMMARY="充电模式（正常充电）" ;;
+    battery) SUMMARY="电池供电（无视电量）" ;;
+    *)
+        if [ "$LIMIT_MODE" = "discharge" ]; then
+            SUMMARY="保护模式（${MIN_PCT}%-${MAX_PCT}%，静音放电，每 ${INTERVAL} 分钟检查）"
+        else
+            SUMMARY="保护模式（${MIN_PCT}%-${MAX_PCT}%，旁路供电，每 ${INTERVAL} 分钟检查）"
+        fi
+        ;;
+esac
 
-echo "配置已保存：${MIN_PCT}% - ${MAX_PCT}%，每 ${INTERVAL} 分钟检查，模式：${MODE_TEXT}。"
+echo "已应用：${SUMMARY}"
 [ -n "$STATUS_OUT" ] && echo "$STATUS_OUT"

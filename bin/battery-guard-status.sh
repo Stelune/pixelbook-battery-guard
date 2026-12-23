@@ -10,6 +10,7 @@ CHARGE_BEHAVIOUR_FILE="${BAT_DIR}/charge_behaviour"
 # 安全解析配置（禁止 source）
 MIN_PCT=50
 MAX_PCT=70
+WORK_MODE="guard"
 LIMIT_MODE="idle"
 if [ -r "$CONF_FILE" ]; then
     while IFS='=' read -r key val; do
@@ -18,10 +19,15 @@ if [ -r "$CONF_FILE" ]; then
         case "$key" in
             MIN_PCT) [[ "$val" =~ ^[0-9]+$ ]] && MIN_PCT="$val" ;;
             MAX_PCT) [[ "$val" =~ ^[0-9]+$ ]] && MAX_PCT="$val" ;;
+            WORK_MODE)
+                case "$val" in
+                    guard|bypass|charge|battery) WORK_MODE="$val" ;;
+                esac
+                ;;
             LIMIT_MODE)
-                if [ "$val" = "idle" ] || [ "$val" = "discharge" ]; then
-                    LIMIT_MODE="$val"
-                fi
+                case "$val" in
+                    idle|discharge) LIMIT_MODE="$val" ;;
+                esac
                 ;;
         esac
     done < "$CONF_FILE"
@@ -63,17 +69,16 @@ if [ -r "${BAT_DIR}/charge_now" ] && [ -r "${BAT_DIR}/charge_full" ]; then
     if [ "$IS_PLUGGED" -eq 0 ]; then
         STATE_KIND="discharging"
     elif [ "$BAT_STATUS" = "Charging" ] && [ "$CURRENT_MA" -gt 0 ]; then
-        # 即使内核 charge_behaviour 缓存未刷新，只要有正向充电电流就如实显示充电中
         STATE_KIND="charging"
     elif [ "$BEHAVIOUR" = "force-discharge" ]; then
         STATE_KIND="discharge"
     elif [ "$BAT_STATUS" = "Discharging" ]; then
-        if [ "$LIMIT_MODE" = "discharge" ] && [ "$SAVED_STATE" = "idle" ]; then
+        if [ "$WORK_MODE" = "battery" ] || { [ "$WORK_MODE" = "guard" ] && [ "$LIMIT_MODE" = "discharge" ] && [ "$SAVED_STATE" = "idle" ]; }; then
             STATE_KIND="discharge"
         else
             STATE_KIND="discharging"
         fi
-    elif [ "$BEHAVIOUR" = "inhibit-charge" ] || { [ "$CURRENT_MA" -eq 0 ] && [ "$SAVED_STATE" = "idle" ]; }; then
+    elif [ "$BEHAVIOUR" = "inhibit-charge" ] || { [ "$CURRENT_MA" -eq 0 ] && { [ "$WORK_MODE" = "bypass" ] || [ "$SAVED_STATE" = "idle" ]; }; }; then
         STATE_KIND="idle"
     else
         STATE_KIND="charging"
@@ -97,7 +102,7 @@ else
                 STATE_KIND="discharging"
             elif [ "$IS_CHARGING" -gt 0 ] && [ "$CURRENT_MA" -gt 0 ]; then
                 STATE_KIND="charging"
-            elif [ "$IS_DISCHARGING" -gt 0 ] && [ "$LIMIT_MODE" = "discharge" ]; then
+            elif [ "$IS_DISCHARGING" -gt 0 ] && { [ "$WORK_MODE" = "battery" ] || [ "$LIMIT_MODE" = "discharge" ]; }; then
                 STATE_KIND="discharge"
             else
                 STATE_KIND="idle"
@@ -119,13 +124,23 @@ case "$STATE_KIND" in
         [ "$REAL_PCT" -le 20 ] && CLASS="critical"
         ;;
     discharge)
-        ICON="🔇"
-        MODE="静音放电 (force-discharge)"
+        if [ "$WORK_MODE" = "battery" ]; then
+            ICON="🔋"
+            MODE="强制电池供电 (force-discharge)"
+        else
+            ICON="🔇"
+            MODE="静音放电 (force-discharge)"
+        fi
         CLASS="discharge"
         ;;
     idle)
-        ICON="🔌"
-        MODE="旁路供电 (idle)"
+        if [ "$WORK_MODE" = "bypass" ]; then
+            ICON="🔌"
+            MODE="强制旁路供电 (idle)"
+        else
+            ICON="🔌"
+            MODE="旁路供电 (idle)"
+        fi
         CLASS="idle"
         ;;
     *)
@@ -135,7 +150,20 @@ case "$STATE_KIND" in
         ;;
 esac
 
-TOOLTIP="真实电量: ${REAL_PCT}%\\n当前模式: ${MODE}\\n实时电流: ${CURRENT_MA} mA\\n设定区间: ${MIN_PCT}% - ${MAX_PCT}%\\n左键: 打开设置 | 右键: 立即检查"
+case "$WORK_MODE" in
+    bypass) STRATEGY="旁路供电 (无视电量)" ;;
+    charge) STRATEGY="充电模式 (正常充电)" ;;
+    battery) STRATEGY="电池供电 (无视电量)" ;;
+    *)
+        if [ "$LIMIT_MODE" = "discharge" ]; then
+            STRATEGY="保护模式 (${MIN_PCT}%-${MAX_PCT}%, 静音放电)"
+        else
+            STRATEGY="保护模式 (${MIN_PCT}%-${MAX_PCT}%, 旁路供电)"
+        fi
+        ;;
+esac
+
+TOOLTIP="真实电量: ${REAL_PCT}%\\n当前状态: ${MODE}\\n实时电流: ${CURRENT_MA} mA\\n运行策略: ${STRATEGY}\\n左键: 打开设置 | 右键: 立即检查"
 
 printf '{"text": "%s %s%%", "tooltip": "%s", "class": "%s"}\n' \
     "$ICON" "$REAL_PCT" "$TOOLTIP" "$CLASS"

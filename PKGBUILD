@@ -1,6 +1,6 @@
 # Maintainer: Stelune <chaotingzhang1@gmail.com>
 pkgname=pixelbook-battery-guard
-pkgver=1.3.2
+pkgver=1.4.0
 pkgrel=1
 pkgdesc="Lightweight Chrome EC battery charge threshold controller with GTK4 GUI, system tray icon, and Waybar support for Pixelbook 2017"
 arch=('any')
@@ -29,6 +29,7 @@ package() {
 MIN_PCT=50
 MAX_PCT=70
 INTERVAL=2
+WORK_MODE=guard
 LIMIT_MODE=idle
 EOF
     chmod 644 "${pkgdir}/etc/battery-guard.conf"

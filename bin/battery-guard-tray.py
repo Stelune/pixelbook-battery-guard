@@ -25,6 +25,13 @@ GUARD_BIN = "/usr/local/bin/battery-guard.sh"
 GUI_BIN = "/usr/local/bin/battery-guard-gui.py"
 REFRESH_SECONDS = 15
 
+WORK_MODES = [
+    ("guard", "保护模式 (区间守护)"),
+    ("bypass", "旁路供电 (无视电量)"),
+    ("charge", "充电模式 (正常充电)"),
+    ("battery", "电池供电 (无视电量)"),
+]
+
 
 def acquire_single_instance_lock():
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
@@ -39,7 +46,13 @@ def acquire_single_instance_lock():
 
 
 def load_config():
-    cfg = {"MIN_PCT": 50, "MAX_PCT": 70, "INTERVAL": 2, "LIMIT_MODE": "idle"}
+    cfg = {
+        "MIN_PCT": 50,
+        "MAX_PCT": 70,
+        "INTERVAL": 2,
+        "WORK_MODE": "guard",
+        "LIMIT_MODE": "idle",
+    }
     bounds = {"MIN_PCT": (10, 90), "MAX_PCT": (20, 100), "INTERVAL": (1, 60)}
     try:
         if os.path.exists(CONF_FILE):
@@ -50,6 +63,8 @@ def load_config():
                         if k in bounds and v.isdigit():
                             lo, hi = bounds[k]
                             cfg[k] = max(lo, min(hi, int(v)))
+                        elif k == "WORK_MODE" and v in ("guard", "bypass", "charge", "battery"):
+                            cfg[k] = v
                         elif k == "LIMIT_MODE" and v in ("idle", "discharge"):
                             cfg[k] = v
     except OSError:
@@ -75,7 +90,9 @@ class BatteryGuardTray:
     def __init__(self):
         self._updating_ui = False
         self._busy = False
-        self.current_limit_mode = load_config()["LIMIT_MODE"]
+        cfg = load_config()
+        self.current_work_mode = cfg["WORK_MODE"]
+        self.current_limit_mode = cfg["LIMIT_MODE"]
 
         self.indicator = AppIndicator.Indicator.new(
             "pixelbook-battery-guard",
@@ -91,21 +108,41 @@ class BatteryGuardTray:
         self.status_item.set_sensitive(False)
         self.menu.append(self.status_item)
 
-        self.detail_item = Gtk.MenuItem(label="实时电流: -- | 区间: --")
+        self.detail_item = Gtk.MenuItem(label="实时电流: -- | 策略: --")
         self.detail_item.set_sensitive(False)
         self.menu.append(self.detail_item)
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
-        self.mode_idle_item = Gtk.RadioMenuItem(label="模式: 旁路供电 (idle)")
-        self.mode_discharge_item = Gtk.RadioMenuItem.new_with_label_from_widget(
-            self.mode_idle_item, "模式: 静音放电 (force-discharge)"
+        # 4 个主运行模式单选
+        self.work_mode_items = {}
+        first_work_item = None
+        for mode_key, label in WORK_MODES:
+            if first_work_item is None:
+                item = Gtk.RadioMenuItem(label=label)
+                first_work_item = item
+            else:
+                item = Gtk.RadioMenuItem.new_with_label_from_widget(first_work_item, label)
+            self.work_mode_items[mode_key] = item
+            self.menu.append(item)
+
+        # 保护模式上限方式子菜单
+        limit_parent = Gtk.MenuItem(label="保护上限方式")
+        limit_submenu = Gtk.Menu()
+        self.limit_idle_item = Gtk.RadioMenuItem(label="旁路供电 (idle)")
+        self.limit_discharge_item = Gtk.RadioMenuItem.new_with_label_from_widget(
+            self.limit_idle_item, "静音放电 (force-discharge)"
         )
-        self._sync_mode_radios(self.current_limit_mode)
-        self.mode_idle_item.connect("toggled", self.on_mode_toggled, "idle")
-        self.mode_discharge_item.connect("toggled", self.on_mode_toggled, "discharge")
-        self.menu.append(self.mode_idle_item)
-        self.menu.append(self.mode_discharge_item)
+        limit_submenu.append(self.limit_idle_item)
+        limit_submenu.append(self.limit_discharge_item)
+        limit_parent.set_submenu(limit_submenu)
+        self.menu.append(limit_parent)
+
+        self._sync_radios(self.current_work_mode, self.current_limit_mode)
+        for mode_key, item in self.work_mode_items.items():
+            item.connect("toggled", self.on_work_mode_toggled, mode_key)
+        self.limit_idle_item.connect("toggled", self.on_limit_mode_toggled, "idle")
+        self.limit_discharge_item.connect("toggled", self.on_limit_mode_toggled, "discharge")
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
@@ -135,21 +172,26 @@ class BatteryGuardTray:
         GLib.timeout_add_seconds(REFRESH_SECONDS, self.refresh_status)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.refresh_status)
 
-    def _sync_mode_radios(self, limit_mode):
+    def _sync_radios(self, work_mode, limit_mode):
         self._updating_ui = True
         try:
+            self.current_work_mode = work_mode
             self.current_limit_mode = limit_mode
+            if work_mode in self.work_mode_items:
+                self.work_mode_items[work_mode].set_active(True)
             if limit_mode == "discharge":
-                self.mode_discharge_item.set_active(True)
+                self.limit_discharge_item.set_active(True)
             else:
-                self.mode_idle_item.set_active(True)
+                self.limit_idle_item.set_active(True)
         finally:
             self._updating_ui = False
 
     def _set_actions_sensitive(self, sensitive):
         self._busy = not sensitive
-        self.mode_idle_item.set_sensitive(sensitive)
-        self.mode_discharge_item.set_sensitive(sensitive)
+        for item in self.work_mode_items.values():
+            item.set_sensitive(sensitive)
+        self.limit_idle_item.set_sensitive(sensitive)
+        self.limit_discharge_item.set_sensitive(sensitive)
         self.run_now_item.set_sensitive(sensitive)
 
     def _send_notification(self, msg):
@@ -168,7 +210,7 @@ class BatteryGuardTray:
             css_class = "error"
             status_line = "无法读取电池状态"
             detail_line = "请检查电池接口"
-            limit_mode = load_config()["LIMIT_MODE"]
+            cfg = load_config()
 
             try:
                 res = subprocess.run([STATUS_BIN], capture_output=True, text=True, timeout=5)
@@ -197,7 +239,7 @@ class BatteryGuardTray:
                 self.status_item.set_label(status_line)
                 self.detail_item.set_label(detail_line)
                 if not self._busy:
-                    self._sync_mode_radios(limit_mode)
+                    self._sync_radios(cfg["WORK_MODE"], cfg["LIMIT_MODE"])
                 return False
 
             GLib.idle_add(update_ui)
@@ -205,12 +247,7 @@ class BatteryGuardTray:
         threading.Thread(target=worker, daemon=True).start()
         return True
 
-    def on_mode_toggled(self, widget, target_mode):
-        if self._updating_ui or self._busy or not widget.get_active():
-            return
-        if target_mode == self.current_limit_mode:
-            return
-
+    def _apply_modes(self, work_mode, limit_mode):
         cfg = load_config()
         self._set_actions_sensitive(False)
 
@@ -224,14 +261,15 @@ class BatteryGuardTray:
                         str(cfg["MIN_PCT"]),
                         str(cfg["MAX_PCT"]),
                         str(cfg["INTERVAL"]),
-                        target_mode,
+                        limit_mode,
+                        work_mode,
                     ],
                     capture_output=True,
                     text=True,
                     timeout=30,
                 )
                 if res.returncode == 0:
-                    msg = res.stdout.strip() or f"已切换模式：{target_mode}"
+                    msg = res.stdout.strip() or f"已切换：{work_mode}"
                 else:
                     msg = res.stderr.strip() or res.stdout.strip() or f"退出码 {res.returncode}"
             except (OSError, subprocess.SubprocessError) as exc:
@@ -247,6 +285,21 @@ class BatteryGuardTray:
             GLib.idle_add(finish)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def on_work_mode_toggled(self, widget, target_work_mode):
+        if self._updating_ui or self._busy or not widget.get_active():
+            return
+        if target_work_mode == self.current_work_mode:
+            return
+        self._apply_modes(target_work_mode, self.current_limit_mode)
+
+    def on_limit_mode_toggled(self, widget, target_limit_mode):
+        if self._updating_ui or self._busy or not widget.get_active():
+            return
+        if target_limit_mode == self.current_limit_mode and self.current_work_mode == "guard":
+            return
+        # 选择保护上限方式时，若当前不在保护模式则同时切回保护模式使其生效
+        self._apply_modes("guard", target_limit_mode)
 
     def on_open_gui(self, _widget):
         try:
