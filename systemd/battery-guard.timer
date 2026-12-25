@@ -2,8 +2,9 @@
 Description=Run Pixelbook Battery Guard periodically
 
 [Timer]
-OnBootSec=30s
+OnActiveSec=10s
 OnUnitActiveSec=2min
+AccuracySec=5s
 Unit=battery-guard.service
 
 [Install]

@@ -70,8 +70,11 @@ DROPIN_DIR="/etc/systemd/system/battery-guard.timer.d"
 install -d -m 755 "$DROPIN_DIR"
 cat << EOF > "${DROPIN_DIR}/override.conf"
 [Timer]
+OnActiveSec=
+OnActiveSec=10s
 OnUnitActiveSec=
 OnUnitActiveSec=${INTERVAL}min
+AccuracySec=5s
 EOF
 
 # 兼容 Fedora 等开启 SELinux 的发行版，确保上下文正确
@@ -82,12 +85,13 @@ fi
 systemctl daemon-reload
 systemctl restart battery-guard.timer
 
-# 立即执行一次检查使新策略马上生效
+# 立即执行一次检查使新策略马上生效，并同步激活 systemd service 时间戳
 GUARD_BIN="/usr/local/bin/battery-guard.sh"
 STATUS_OUT=""
 if [ -x "$GUARD_BIN" ]; then
     STATUS_OUT=$("$GUARD_BIN" 2>&1 || true)
 fi
+systemctl start --no-block battery-guard.service >/dev/null 2>&1 || true
 
 case "$WORK_MODE" in
     bypass) SUMMARY="旁路供电（无视电量）" ;;
